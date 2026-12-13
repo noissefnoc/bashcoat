@@ -27,9 +27,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7.1.0
+        uses: jdx/mise-action@v5.6.0
         with:
-          go-version-file: go.mod
+          install_args: "go"
           cache: false
 
       - name: Run GoReleaser

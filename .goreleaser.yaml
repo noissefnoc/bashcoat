@@ -63,3 +63,28 @@ release:
   github:
     owner: noissefnoc
     name: bashcoat
+  header: |
+    ## Highlights
+
+    `{{ .Tag }}` includes the latest updates, fixes, and dependency maintenance for `bashcoat`.
+  footer: |
+    ## Installation
+
+    ### Prebuilt Binaries
+
+    Download the archive for your OS/architecture from the assets below, or install via `mise`:
+
+    ```toml
+    [tools]
+    "github:noissefnoc/bashcoat" = "{{ .Tag }}"
+    ```
+
+    ### With Go (1.27+)
+
+    ```bash
+    go install github.com/noissefnoc/bashcoat/cmd/bashcoat@{{ .Tag }}
+    ```
+    {{- if .PreviousTag }}
+
+    **Full Changelog**: https://github.com/noissefnoc/bashcoat/compare/{{ .PreviousTag }}...{{ .Tag }}
+    {{- end }}
