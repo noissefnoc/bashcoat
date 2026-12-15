@@ -63,7 +63,7 @@ jobs:
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
             case "$file" in
-              cmd/*|internal/*|examples/*|go.mod|go.sum|.golangci.yaml|.github/workflows/ci.yaml)
+              cmd/*|internal/*|examples/*|go.mod|go.sum|.golangci.yaml|.mise.toml|.github/workflows/ci.yaml)
                 has_code_changed="true"
                 break
                 ;;
@@ -88,10 +88,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7.1.0
+        uses: jdx/mise-action@v5.6.0
         with:
-          go-version-file: go.mod
-          cache: true
+          install_args: "go"
 
       - name: Install Bash 5+ and Bats on macOS
         if: runner.os == 'macOS'
@@ -119,19 +118,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@v7.1.0
+      - name: Set up Go and lint tools
+        uses: jdx/mise-action@v5.6.0
         with:
-          go-version-file: go.mod
-          cache: true
+          install_args: "go golangci-lint go:golang.org/x/vuln/cmd/govulncheck"
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9.3.0
-        with:
-          version: v2.16.0
-
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: golangci-lint run
 
       - name: Run govulncheck
         run: govulncheck ./...

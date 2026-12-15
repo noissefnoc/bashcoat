@@ -1,7 +1,7 @@
 [[repos]]
-repo = "builtin"
+repo = "local"
 hooks = [
-  { id = "jactionlint" },
-  { id = "zizmor" },
-  { id = "actions-lock" },
+  { id = "jactionlint", name = "jactionlint", entry = "jactionlint", language = "system", files = '^\.github/workflows/', pass_filenames = false },
+  { id = "zizmor", name = "zizmor", entry = "zizmor .github/workflows/", language = "system", files = '^\.github/workflows/', pass_filenames = false },
+  { id = "actions-lock", name = "actions-lock", entry = "gh actions-lock --verify-local", language = "system", files = '^\.github/workflows/', pass_filenames = false },
 ]
