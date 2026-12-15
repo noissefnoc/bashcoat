@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: jdx/mise-action@v5.6.0
+        uses: jdx/mise-action@v5.6.1
         with:
           install_args: "go"
           cache: false
