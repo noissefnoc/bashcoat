@@ -420,3 +420,228 @@ func TestWriteCobertura_SpecialCharsAndDefaults(t *testing.T) {
 		t.Errorf("round-tripped filename = %q, want %q", gotFilename, `dir/a&b<"c">.sh`)
 	}
 }
+
+func TestFormatLineRanges(t *testing.T) {
+	tests := []struct {
+		name  string
+		lines []int
+		want  string
+	}{
+		{name: "empty", lines: nil, want: ""},
+		{name: "single", lines: []int{7}, want: "7"},
+		{name: "pair", lines: []int{5, 6}, want: "5-6"},
+		{name: "mixed", lines: []int{12, 13, 14, 15, 28}, want: "12-15, 28"},
+		{name: "multiple_ranges_and_dup", lines: []int{1, 2, 2, 3, 5, 7, 8, 10}, want: "1-3, 5, 7-8, 10"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatLineRanges(tc.lines); got != tc.want {
+				t.Errorf("formatLineRanges(%v) = %q, want %q", tc.lines, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWriteSummaryWithOptions_ShowUncovered(t *testing.T) {
+	profiles := []*trace.Profile{
+		{
+			SourceFile: "src/covered.sh",
+			Hits:       map[int]int{2: 1, 3: 2},
+			LinesFound: 2,
+			LinesHit:   2,
+			Functions: []trace.FunctionCoverage{
+				{Name: "ok_fn", StartLine: 1, EndLine: 4, Calls: 1, LinesFound: 2, LinesHit: 2, LineNums: []int{2, 3}},
+			},
+			FunctionsFound: 1,
+			FunctionsHit:   1,
+		},
+		{
+			SourceFile: "src/deploy.sh",
+			Hits:       map[int]int{3: 1, 12: 0, 13: 0, 14: 0, 15: 0, 28: 0},
+			LinesFound: 6,
+			LinesHit:   1,
+			Functions: []trace.FunctionCoverage{
+				{Name: "deploy", StartLine: 2, EndLine: 4, Calls: 1, LinesFound: 1, LinesHit: 1, LineNums: []int{3}},
+				{Name: "rollback", StartLine: 11, EndLine: 16, Calls: 0, LinesFound: 4, LinesHit: 0, LineNums: []int{12, 13, 14, 15}},
+				{Name: "cleanup", StartLine: 27, EndLine: 29, Calls: 0, LinesFound: 1, LinesHit: 0, LineNums: []int{28}},
+			},
+			FunctionsFound: 3,
+			FunctionsHit:   1,
+		},
+		{
+			SourceFile: "src/partial_lines.sh",
+			Hits:       map[int]int{4: 1, 6: 0, 7: 0},
+			LinesFound: 3,
+			LinesHit:   1,
+			Functions: []trace.FunctionCoverage{
+				{Name: "work", StartLine: 3, EndLine: 8, Calls: 1, LinesFound: 3, LinesHit: 1, LineNums: []int{4, 6, 7}},
+			},
+			FunctionsFound: 1,
+			FunctionsHit:   1,
+		},
+		{
+			SourceFile: "src/empty_fn.sh",
+			Hits:       map[int]int{},
+			LinesFound: 0,
+			LinesHit:   0,
+			Functions: []trace.FunctionCoverage{
+				{Name: "noop", StartLine: 2, EndLine: 3, Calls: 0, LinesFound: 0, LinesHit: 0},
+			},
+			FunctionsFound: 1,
+			FunctionsHit:   0,
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := WriteSummaryWithOptions(&buf, profiles, SummaryOptions{ShowUncovered: true}); err != nil {
+		t.Fatalf("WriteSummaryWithOptions failed: %v", err)
+	}
+	out := buf.String()
+
+	idx := strings.Index(out, "Uncovered:\n")
+	if idx == -1 {
+		t.Fatalf("expected Uncovered section in output:\n%s", out)
+	}
+	uncoveredSection := out[idx:]
+	wantSection := `Uncovered:
+  src/deploy.sh
+    lines: 12-15, 28
+    funcs: rollback, cleanup
+  src/empty_fn.sh
+    funcs: noop
+  src/partial_lines.sh
+    lines: 6-7
+
+`
+	if uncoveredSection != wantSection {
+		t.Errorf("uncovered section mismatch.\nGot:\n%s\nWant:\n%s", uncoveredSection, wantSection)
+	}
+
+	// Fully covered profiles should print "Uncovered: none"
+	buf.Reset()
+	fullyCovered := []*trace.Profile{
+		{
+			SourceFile: "src/covered.sh",
+			Hits:       map[int]int{2: 1},
+			LinesFound: 1,
+			LinesHit:   1,
+			Functions: []trace.FunctionCoverage{
+				{Name: "ok_fn", StartLine: 1, EndLine: 3, Calls: 1, LinesFound: 1, LinesHit: 1, LineNums: []int{2}},
+			},
+			FunctionsFound: 1,
+			FunctionsHit:   1,
+		},
+	}
+	if err := WriteSummaryWithOptions(&buf, fullyCovered, SummaryOptions{ShowUncovered: true}); err != nil {
+		t.Fatalf("WriteSummaryWithOptions(fullyCovered) failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "\nUncovered: none\n\n") {
+		t.Errorf("expected 'Uncovered: none' for fully covered profiles, got:\n%s", buf.String())
+	}
+
+	// Default (ShowUncovered: false) must not emit Uncovered section
+	buf.Reset()
+	if err := WriteSummaryWithOptions(&buf, profiles, SummaryOptions{ShowUncovered: false}); err != nil {
+		t.Fatalf("WriteSummaryWithOptions(false) failed: %v", err)
+	}
+	if strings.Contains(buf.String(), "Uncovered:") {
+		t.Errorf("expected no Uncovered section when ShowUncovered is false, got:\n%s", buf.String())
+	}
+}
+
+func TestCheckThresholds(t *testing.T) {
+	floatPtr := func(v float64) *float64 { return &v }
+
+	profiles := []*trace.Profile{
+		{
+			SourceFile:     "a.sh",
+			LinesFound:     3,
+			LinesHit:       2,
+			FunctionsFound: 2,
+			FunctionsHit:   1,
+		},
+		{
+			SourceFile:     "b.sh",
+			LinesFound:     2,
+			LinesHit:       2,
+			FunctionsFound: 2,
+			FunctionsHit:   1,
+		},
+	}
+	// Total: lines 4/5 = 80.0%, funcs 2/4 = 50.0%
+
+	t.Run("disabled", func(t *testing.T) {
+		if vs := CheckThresholds(profiles, Thresholds{}); len(vs) != 0 {
+			t.Errorf("expected no violations when disabled, got %+v", vs)
+		}
+	})
+
+	t.Run("exact_pass", func(t *testing.T) {
+		vs := CheckThresholds(profiles, Thresholds{
+			MinLineCoverage: floatPtr(80),
+			MinFuncCoverage: floatPtr(50),
+		})
+		if len(vs) != 0 {
+			t.Errorf("expected exact threshold match to pass, got %+v", vs)
+		}
+	})
+
+	t.Run("ieee754_exact_29_of_100", func(t *testing.T) {
+		// float64(29)/float64(100)*100.0 is 28.999999999999996 in IEEE 754;
+		// CheckThresholds must still pass -min-coverage 29.
+		p := []*trace.Profile{{SourceFile: "a.sh", LinesFound: 100, LinesHit: 29}}
+		if vs := CheckThresholds(p, Thresholds{MinLineCoverage: floatPtr(29)}); len(vs) != 0 {
+			t.Errorf("expected 29/100 to meet 29%% threshold, got %+v", vs)
+		}
+	})
+
+	t.Run("both_fail", func(t *testing.T) {
+		vs := CheckThresholds(profiles, Thresholds{
+			MinLineCoverage: floatPtr(85.5),
+			MinFuncCoverage: floatPtr(75),
+		})
+		if len(vs) != 2 {
+			t.Fatalf("expected 2 violations, got %d: %+v", len(vs), vs)
+		}
+		want0 := "line coverage 80.0% (4/5) is below minimum 85.5%"
+		want1 := "function coverage 50.0% (2/4) is below minimum 75.0%"
+		if vs[0].Message() != want0 {
+			t.Errorf("violation[0] = %q, want %q", vs[0].Message(), want0)
+		}
+		if vs[1].Message() != want1 {
+			t.Errorf("violation[1] = %q, want %q", vs[1].Message(), want1)
+		}
+	})
+
+	t.Run("near_boundary_precision", func(t *testing.T) {
+		p := []*trace.Profile{{SourceFile: "big.sh", LinesFound: 10000, LinesHit: 7996}}
+		vs := CheckThresholds(p, Thresholds{MinLineCoverage: floatPtr(80)})
+		if len(vs) != 1 {
+			t.Fatalf("expected 1 violation, got %+v", vs)
+		}
+		want := "line coverage 79.96% (7996/10000) is below minimum 80.0%"
+		if vs[0].Message() != want {
+			t.Errorf("message = %q, want %q", vs[0].Message(), want)
+		}
+	})
+
+	t.Run("zero_found", func(t *testing.T) {
+		empty := []*trace.Profile{{SourceFile: "empty.sh", LinesFound: 0, LinesHit: 0, FunctionsFound: 0, FunctionsHit: 0}}
+		// min 0 passes
+		if vs := CheckThresholds(empty, Thresholds{MinLineCoverage: floatPtr(0), MinFuncCoverage: floatPtr(0)}); len(vs) != 0 {
+			t.Errorf("expected min 0 to pass on 0/0, got %+v", vs)
+		}
+		// min > 0 fails with N/A
+		vs := CheckThresholds(empty, Thresholds{MinLineCoverage: floatPtr(80), MinFuncCoverage: floatPtr(50.25)})
+		if len(vs) != 2 {
+			t.Fatalf("expected 2 violations on 0/0, got %+v", vs)
+		}
+		if got, want := vs[0].Message(), "line coverage N/A (0/0) is below minimum 80.0%"; got != want {
+			t.Errorf("violation[0] = %q, want %q", got, want)
+		}
+		if got, want := vs[1].Message(), "function coverage N/A (0/0) is below minimum 50.25%"; got != want {
+			t.Errorf("violation[1] = %q, want %q", got, want)
+		}
+	})
+}

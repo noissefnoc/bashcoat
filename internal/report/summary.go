@@ -4,14 +4,26 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/noissefnoc/bashcoat/internal/trace"
 )
 
+// SummaryOptions configures terminal summary rendering.
+type SummaryOptions struct {
+	ShowUncovered bool
+}
+
 // WriteSummary formats profiles into a clean, human-readable terminal table.
 func WriteSummary(w io.Writer, profiles []*trace.Profile) error {
+	return WriteSummaryWithOptions(w, profiles, SummaryOptions{})
+}
+
+// WriteSummaryWithOptions formats profiles into a clean, human-readable terminal table
+// with optional uncovered line ranges and uncovered function names.
+func WriteSummaryWithOptions(w io.Writer, profiles []*trace.Profile, opts SummaryOptions) error {
 	if len(profiles) == 0 {
 		_, err := fmt.Fprintln(w, "No coverage profiles collected.")
 		return err
@@ -86,8 +98,122 @@ func WriteSummary(w io.Writer, profiles []*trace.Profile) error {
 		}
 	}
 
+	if _, err := fmt.Fprintln(w); err != nil {
+		return err
+	}
+
+	if opts.ShowUncovered {
+		if err := writeUncoveredDetails(w, sortedProfiles); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func writeUncoveredDetails(w io.Writer, profiles []*trace.Profile) error {
+	type fileUncovered struct {
+		sourceFile string
+		lineRanges string
+		funcs      []string
+	}
+
+	var items []fileUncovered
+	for _, p := range profiles {
+		lines := collectUncoveredLines(p.Hits)
+		funcs := collectUncoveredFuncs(p.Functions)
+		if len(lines) == 0 && len(funcs) == 0 {
+			continue
+		}
+		items = append(items, fileUncovered{
+			sourceFile: p.SourceFile,
+			lineRanges: formatLineRanges(lines),
+			funcs:      funcs,
+		})
+	}
+
+	if len(items) == 0 {
+		_, err := fmt.Fprint(w, "Uncovered: none\n\n")
+		return err
+	}
+
+	if _, err := fmt.Fprintln(w, "Uncovered:"); err != nil {
+		return err
+	}
+	for _, item := range items {
+		if _, err := fmt.Fprintf(w, "  %s\n", item.sourceFile); err != nil {
+			return err
+		}
+		if item.lineRanges != "" {
+			if _, err := fmt.Fprintf(w, "    lines: %s\n", item.lineRanges); err != nil {
+				return err
+			}
+		}
+		if len(item.funcs) > 0 {
+			if _, err := fmt.Fprintf(w, "    funcs: %s\n", strings.Join(item.funcs, ", ")); err != nil {
+				return err
+			}
+		}
+	}
 	_, err := fmt.Fprintln(w)
 	return err
+}
+
+func collectUncoveredLines(hits map[int]int) []int {
+	if len(hits) == 0 {
+		return nil
+	}
+	var lines []int
+	for line, count := range hits {
+		if count == 0 {
+			lines = append(lines, line)
+		}
+	}
+	sort.Ints(lines)
+	return lines
+}
+
+func collectUncoveredFuncs(funcs []trace.FunctionCoverage) []string {
+	if len(funcs) == 0 {
+		return nil
+	}
+	var uncovered []string
+	for _, fn := range funcs {
+		if fn.LinesHit == 0 {
+			uncovered = append(uncovered, fn.Name)
+		}
+	}
+	return uncovered
+}
+
+func formatLineRanges(lines []int) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	var parts []string
+	start := lines[0]
+	end := lines[0]
+	for _, line := range lines[1:] {
+		if line == end {
+			continue
+		}
+		if line == end+1 {
+			end = line
+			continue
+		}
+		parts = append(parts, formatRange(start, end))
+		start = line
+		end = line
+	}
+	parts = append(parts, formatRange(start, end))
+	return strings.Join(parts, ", ")
+}
+
+func formatRange(start, end int) string {
+	if start == end {
+		return strconv.Itoa(start)
+	}
+	return fmt.Sprintf("%d-%d", start, end)
 }
 
 func formatCoverage(found, hit int) string {

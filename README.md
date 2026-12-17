@@ -103,6 +103,28 @@ bashcoat -t examples/src/lib/utils.sh -- ./examples/test_utils.sh
 bashcoat -t examples/src/deploy.sh -- ./examples/src/deploy.sh staging
 ```
 
+### Coverage Thresholds & Uncovered Summary
+
+Enforce minimum total coverage in CI and inspect uncovered line ranges and function names locally:
+
+```bash
+bashcoat -t 'examples/src/**/*.sh' -min-coverage 80 -min-func-coverage 80 -show-uncovered -- bats examples/test/
+```
+
+When `-show-uncovered` is enabled, uncovered line ranges and function names are listed below the summary table:
+
+```text
+File                   | Lines | Covered | Coverage | Funcs |   Fn Cov
+-----------------------+-------+---------+----------+-------+---------
+examples/src/deploy.sh |    13 |       9 |    69.2% |   1/1 |   100.0%
+
+Uncovered:
+  examples/src/deploy.sh
+    lines: 11-12, 20-21
+```
+
+If the test command succeeds (`0`) but total line or function coverage falls below `-min-coverage` / `-min-func-coverage`, `bashcoat` prints the violation(s) to `stderr` and exits with code `1`. Report files and the summary table are still written beforehand. If the test command itself exits non-zero, `bashcoat` preserves and returns the test command's exit code.
+
 ---
 
 ## CLI Options
@@ -112,13 +134,18 @@ Usage:
   bashcoat [options] -t <script.sh> -- <test_command> [args...]
 
 Options:
-  -t, -target <path/glob>   Target script path or glob pattern to measure (repeatable)
-  -f, -format <format>      Report output format: lcov or cobertura (default: "lcov")
-  -o, -output <path>        Report output file path (default: "lcov.info" for lcov, "coverage.xml" for cobertura; "" to disable)
-  -summary                  Print coverage summary table to stdout (default: true)
-  -q, -quiet                Suppress summary table and diagnostic logs
-  -v, -version              Print version information
+  -t, -target <path/glob>        Target script path or glob pattern to measure (repeatable)
+  -f, -format <format>           Report output format: lcov or cobertura (default: "lcov")
+  -o, -output <path>             Report output file path (default: "lcov.info" for lcov, "coverage.xml" for cobertura; "" to disable)
+  -summary                       Print coverage summary table to stdout (default: true)
+  -show-uncovered                Print uncovered line ranges and uncovered function names in the summary output
+  -min-coverage <percent>        Minimum total line coverage percentage (0-100); exit with code 1 if below
+  -min-func-coverage <percent>   Minimum total function coverage percentage (0-100); exit with code 1 if below
+  -q, -quiet                     Suppress summary table and diagnostic logs
+  -v, -version                   Print version information
 ```
+
+Exit codes: `0` on success, `1` on internal error or coverage threshold failure, `2` on CLI usage/flag errors, or the underlying test command's non-zero exit code.
 
 ---
 
