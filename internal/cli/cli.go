@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/noissefnoc/bashcoat/internal/report"
@@ -38,12 +40,48 @@ func (s *stringSliceFlag) Set(val string) error {
 	return nil
 }
 
+type optionalPercentFlag struct {
+	set bool
+	val float64
+}
+
+func (f *optionalPercentFlag) String() string {
+	if !f.set {
+		return ""
+	}
+	return strconv.FormatFloat(f.val, 'f', -1, 64)
+}
+
+func (f *optionalPercentFlag) Set(s string) error {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return fmt.Errorf("must be a number between 0 and 100")
+	}
+	if v < 0 || v > 100 {
+		return fmt.Errorf("must be between 0 and 100 (got %s)", s)
+	}
+	f.set = true
+	f.val = v
+	return nil
+}
+
+func (f *optionalPercentFlag) Ptr() *float64 {
+	if !f.set {
+		return nil
+	}
+	v := f.val
+	return &v
+}
+
 // Run executes the bashcoat CLI application.
 func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
 	var targets stringSliceFlag
 	var outputFile string
 	var format string
 	var showSummary bool
+	var showUncovered bool
+	var minCoverage optionalPercentFlag
+	var minFuncCoverage optionalPercentFlag
 	var quiet bool
 	var version bool
 
@@ -57,6 +95,9 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 	fs.StringVar(&format, "format", formatLCOV, "Report output format: lcov or cobertura")
 	fs.StringVar(&format, "f", formatLCOV, "Alias for -format")
 	fs.BoolVar(&showSummary, "summary", true, "Print coverage summary table to stdout")
+	fs.BoolVar(&showUncovered, "show-uncovered", false, "Print uncovered line ranges and uncovered function names in the summary output")
+	fs.Var(&minCoverage, "min-coverage", "Minimum total line coverage percentage (0-100); exit with code 1 if below")
+	fs.Var(&minFuncCoverage, "min-func-coverage", "Minimum total function coverage percentage (0-100); exit with code 1 if below")
 	fs.BoolVar(&quiet, "quiet", false, "Suppress summary table and diagnostic logs")
 	fs.BoolVar(&quiet, "q", false, "Alias for -quiet")
 	fs.BoolVar(&version, "version", false, "Print version information")
@@ -69,7 +110,8 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 		_, _ = fmt.Fprintf(errOut, "Examples:\n")
 		_, _ = fmt.Fprintf(errOut, "  bashcoat -t src/lib.sh -- bats test/lib.bats\n")
 		_, _ = fmt.Fprintf(errOut, "  bashcoat -t 'src/**/*.sh' -o coverage.lcov -- ./run_tests.sh\n")
-		_, _ = fmt.Fprintf(errOut, "  bashcoat -t 'src/**/*.sh' -f cobertura -o coverage.xml -- bats test/\n\n")
+		_, _ = fmt.Fprintf(errOut, "  bashcoat -t 'src/**/*.sh' -f cobertura -o coverage.xml -- bats test/\n")
+		_, _ = fmt.Fprintf(errOut, "  bashcoat -t 'src/**/*.sh' -min-coverage 80 -show-uncovered -- bats test/\n\n")
 		_, _ = fmt.Fprintf(errOut, "Options:\n")
 		fs.PrintDefaults()
 	}
@@ -139,13 +181,31 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 
 	// Print summary table if requested
 	if showSummary && !quiet {
-		if err := report.WriteSummary(out, profiles); err != nil {
+		if err := report.WriteSummaryWithOptions(out, profiles, report.SummaryOptions{
+			ShowUncovered: showUncovered,
+		}); err != nil {
 			_, _ = fmt.Fprintf(errOut, "error writing summary table: %v\n", err)
 			return 1
 		}
 	}
 
-	return exitCode
+	// Preserve non-zero test command exit codes before evaluating coverage gates
+	if exitCode != 0 {
+		return exitCode
+	}
+
+	violations := report.CheckThresholds(profiles, report.Thresholds{
+		MinLineCoverage: minCoverage.Ptr(),
+		MinFuncCoverage: minFuncCoverage.Ptr(),
+	})
+	if len(violations) > 0 {
+		for _, v := range violations {
+			_, _ = fmt.Fprintf(errOut, "error: %s\n", v.Message())
+		}
+		return 1
+	}
+
+	return 0
 }
 
 func defaultOutputFile(format string) string {
@@ -235,18 +295,22 @@ func writeReportFile(outputFile, format string, profiles []*trace.Profile) error
 // respecting string flags that consume the subsequent argument as a value.
 func splitFlagAndCmdArgs(args []string) ([]string, []string) {
 	valueFlags := map[string]bool{
-		"-t":       true,
-		"--t":      true,
-		"-target":  true,
-		"--target": true,
-		"-o":       true,
-		"--o":      true,
-		"-output":  true,
-		"--output": true,
-		"-f":       true,
-		"--f":      true,
-		"-format":  true,
-		"--format": true,
+		"-t":                  true,
+		"--t":                 true,
+		"-target":             true,
+		"--target":            true,
+		"-o":                  true,
+		"--o":                 true,
+		"-output":             true,
+		"--output":            true,
+		"-f":                  true,
+		"--f":                 true,
+		"-format":             true,
+		"--format":            true,
+		"-min-coverage":       true,
+		"--min-coverage":      true,
+		"-min-func-coverage":  true,
+		"--min-func-coverage": true,
 	}
 
 	for i := 0; i < len(args); i++ {
